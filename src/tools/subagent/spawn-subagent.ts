@@ -1,6 +1,7 @@
 import { DynamicStructuredTool } from '@langchain/core/tools';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { z } from 'zod';
+import type { ToolRuntimeContext } from '../../agent/tool-context.js';
 import type { TokenUsage } from '../../agent/types.js';
 import {
   getFastModel,
@@ -124,7 +125,7 @@ export function resolveSubagentReasoningEffort(
  * Build the spawn_subagent tool, bound to the given model. Mirrors the other
  * model-bound tool factories in the registry.
  */
-export function createSpawnSubagent(model: string): DynamicStructuredTool {
+export function createSpawnSubagent(model: string, toolContext?: ToolRuntimeContext): DynamicStructuredTool {
   return new DynamicStructuredTool({
     name: 'spawn_subagent',
     description: SPAWN_SUBAGENT_DESCRIPTION,
@@ -148,6 +149,8 @@ export function createSpawnSubagent(model: string): DynamicStructuredTool {
         maxIterations: typeCfg.maxIterations,
         signal,
         memoryEnabled: false,
+        channel: toolContext?.restrictPrivateFiles ? 'headless' : undefined,
+        toolContext: toolContext?.restrictPrivateFiles ? { memory: null, restrictPrivateFiles: true } : undefined,
         toolAllowlist,
         systemPromptOverride: typeCfg.systemPrompt,
         agentLabel: typeKey,

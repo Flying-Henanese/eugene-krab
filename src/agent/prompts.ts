@@ -85,7 +85,7 @@ ${skillList}
 - Do not invoke a skill that has already been invoked for the current query`;
 }
 
-function buildMemorySection(memoryFiles: string[], memoryContext?: string | null): string {
+function buildMemorySection(memoryFiles: string[], memoryContext?: string | null, scoped = false): string {
   const fileListSection = memoryFiles.length > 0
     ? `\nMemory files on disk: ${memoryFiles.join(', ')}`
     : '';
@@ -96,11 +96,11 @@ function buildMemorySection(memoryFiles: string[], memoryContext?: string | null
 
   return `## Memory
 
-You have persistent memory stored as Markdown files in .dexter/memory/.${fileListSection}${contextSection}
+${scoped ? 'You have persistent memory in this private chat’s authorized scope. Use memory tools to access it.' : 'You have persistent memory stored as Markdown files in .dexter/memory/.'}${fileListSection}${contextSection}
 
 ### Recalling memories
 Use memory_search to recall stored facts, preferences, or notes. The search covers all
-memory files (long-term and daily logs) AND past conversation transcripts.
+${scoped ? 'memory files (long-term and daily logs) belonging to this chat only. Legacy shared conversation transcripts are excluded.' : 'memory files (long-term and daily logs) AND past conversation transcripts.'}
 
 **IMPORTANT:** Before giving any personalized financial advice — buy/sell decisions,
 portfolio suggestions, stock recommendations, or trade sizing — ALWAYS call memory_search
@@ -261,7 +261,7 @@ ${toolDescriptions}
 
 ${buildSkillsSection()}
 
-${buildMemorySection(memoryFiles ?? [], memoryContext)}
+${toolAllowlist && !toolAllowlist.includes('memory_search') ? '## Memory\n\nPersistent memory is unavailable in this run. Use only the supplied task and conversation context.' : buildMemorySection(memoryFiles ?? [], memoryContext, channel === 'feishu')}
 
 ## Behavior
 
@@ -276,7 +276,7 @@ ${rulesContent}
 ## Rule Management
 
 To manage research rules, the user can say "add a rule", "show my rules", "remove rule about X".
-Rules are stored in .dexter/RULES.md — use write_file or edit_file to modify them.
+${!channel || channel === 'cli' ? 'Rules are stored in .dexter/RULES.md — use write_file or edit_file to modify them.' : 'Deployment research rules are read-only in this channel. Use memory_update for chat-specific durable preferences when available.'}
 
 ${soulContent ? `## Identity
 

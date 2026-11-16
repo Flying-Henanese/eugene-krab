@@ -4,7 +4,8 @@ import { access, readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { formatToolResult } from '../types.js';
 import { MAX_TOOL_RESULT_CHARS } from '../../utils/tool-result-storage.js';
-import { assertSandboxPath } from './sandbox.js';
+import type { ToolRuntimeContext } from '../../agent/tool-context.js';
+import { assertRuntimeFileAccess, assertSandboxPath } from './sandbox.js';
 import { resolveReadPath } from './utils/path-utils.js';
 import { DEFAULT_MAX_BYTES, formatSize, truncateHead } from './utils/truncate.js';
 
@@ -106,95 +107,101 @@ function formatByteRangeResult(params: {
   }
 }
 
-export const readFileTool = new DynamicStructuredTool({
-  name: 'read_file',
-  description:
-    'Read text file contents safely from workspace paths. Supports line and byte-offset pagination for large files.',
-  schema: readFileSchema,
-  func: async (input) => {
-    const cwd = process.cwd();
-    const { resolved: sandboxPath } = await assertSandboxPath({
-      filePath: input.path,
-      cwd,
-      root: cwd,
-    });
-    const absolutePath = resolveReadPath(sandboxPath, cwd);
-
-    await access(absolutePath, constants.R_OK);
-
-    const fileBuffer = await readFile(absolutePath);
-    const textContent = fileBuffer.toString('utf-8');
-    const allLines = textContent.split('\n');
-    const totalFileLines = allLines.length;
-
-    if (input.byteOffset !== undefined) {
-      if (input.offset !== undefined || input.limit !== undefined) {
-        throw new Error('byteOffset cannot be combined with line-based offset or limit');
-      }
-      if (input.byteOffset >= fileBuffer.length) {
-        throw new Error(`Byte offset ${input.byteOffset} is beyond end of file (${fileBuffer.length} bytes total)`);
-      }
-      return formatByteRangeResult({
-        path: input.path,
-        fileBuffer,
-        totalLines: totalFileLines,
-        byteOffset: input.byteOffset,
-        byteLimit: input.byteLimit,
+export function createReadFileTool(context?: ToolRuntimeContext): DynamicStructuredTool {
+  return new DynamicStructuredTool({
+    name: 'read_file',
+    description:
+      'Read text file contents safely from workspace paths. Supports line and byte-offset pagination for large files.',
+    schema: readFileSchema,
+    func: async (input) => {
+      const cwd = process.cwd();
+      const { resolved: sandboxPath } = await assertSandboxPath({
+        filePath: input.path,
+        cwd,
+        root: cwd,
       });
-    }
+      const readPath = resolveReadPath(sandboxPath, cwd);
+      const { resolved: absolutePath } = await assertSandboxPath({ filePath: readPath, cwd, root: cwd });
+      assertRuntimeFileAccess(absolutePath, context, true);
 
-    const startLine = input.offset ? Math.max(0, input.offset - 1) : 0;
-    const startLineDisplay = startLine + 1;
+      await access(absolutePath, constants.R_OK);
 
-    if (startLine >= allLines.length) {
-      throw new Error(`Offset ${input.offset} is beyond end of file (${allLines.length} lines total)`);
-    }
+      const fileBuffer = await readFile(absolutePath);
+      const textContent = fileBuffer.toString('utf-8');
+      const allLines = textContent.split('\n');
+      const totalFileLines = allLines.length;
 
-    let selectedContent: string;
-    let userLimitedLines: number | undefined;
-    if (input.limit !== undefined) {
-      const endLine = Math.min(startLine + input.limit, allLines.length);
-      selectedContent = allLines.slice(startLine, endLine).join('\n');
-      userLimitedLines = endLine - startLine;
-    } else {
-      selectedContent = allLines.slice(startLine).join('\n');
-    }
+      if (input.byteOffset !== undefined) {
+        if (input.offset !== undefined || input.limit !== undefined) {
+          throw new Error('byteOffset cannot be combined with line-based offset or limit');
+        }
+        if (input.byteOffset >= fileBuffer.length) {
+          throw new Error(`Byte offset ${input.byteOffset} is beyond end of file (${fileBuffer.length} bytes total)`);
+        }
+        return formatByteRangeResult({
+          path: input.path,
+          fileBuffer,
+          totalLines: totalFileLines,
+          byteOffset: input.byteOffset,
+          byteLimit: input.byteLimit,
+        });
+      }
 
-    const truncation = truncateHead(selectedContent);
-    let outputText: string;
+      const startLine = input.offset ? Math.max(0, input.offset - 1) : 0;
+      const startLineDisplay = startLine + 1;
 
-    if (truncation.firstLineExceedsLimit) {
-      const precedingText = allLines.slice(0, startLine).join('\n');
-      const lineStartByte = Buffer.byteLength(precedingText, 'utf-8') + (startLine > 0 ? 1 : 0);
-      return formatByteRangeResult({
-        path: input.path,
-        fileBuffer,
-        totalLines: totalFileLines,
-        byteOffset: lineStartByte,
-      });
-    } else if (truncation.truncated) {
-      const endLineDisplay = startLineDisplay + truncation.outputLines - 1;
-      const nextOffset = endLineDisplay + 1;
-      outputText = truncation.content;
-      if (truncation.truncatedBy === 'lines') {
-        outputText += `\n\n[Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}. Use offset=${nextOffset} to continue.]`;
+      if (startLine >= allLines.length) {
+        throw new Error(`Offset ${input.offset} is beyond end of file (${allLines.length} lines total)`);
+      }
+
+      let selectedContent: string;
+      let userLimitedLines: number | undefined;
+      if (input.limit !== undefined) {
+        const endLine = Math.min(startLine + input.limit, allLines.length);
+        selectedContent = allLines.slice(startLine, endLine).join('\n');
+        userLimitedLines = endLine - startLine;
       } else {
-        outputText += `\n\n[Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines} (${formatSize(DEFAULT_MAX_BYTES)} limit). Use offset=${nextOffset} to continue.]`;
+        selectedContent = allLines.slice(startLine).join('\n');
       }
-    } else if (userLimitedLines !== undefined && startLine + userLimitedLines < allLines.length) {
-      const remaining = allLines.length - (startLine + userLimitedLines);
-      const nextOffset = startLine + userLimitedLines + 1;
-      outputText = truncation.content;
-      outputText += `\n\n[${remaining} more lines in file. Use offset=${nextOffset} to continue.]`;
-    } else {
-      outputText = truncation.content;
-    }
 
-    return formatToolResult({
-      path: input.path,
-      content: outputText,
-      truncated: truncation.truncated,
-      totalLines: totalFileLines,
-    });
-  },
-});
+      const truncation = truncateHead(selectedContent);
+      let outputText: string;
+
+      if (truncation.firstLineExceedsLimit) {
+        const precedingText = allLines.slice(0, startLine).join('\n');
+        const lineStartByte = Buffer.byteLength(precedingText, 'utf-8') + (startLine > 0 ? 1 : 0);
+        return formatByteRangeResult({
+          path: input.path,
+          fileBuffer,
+          totalLines: totalFileLines,
+          byteOffset: lineStartByte,
+        });
+      } else if (truncation.truncated) {
+        const endLineDisplay = startLineDisplay + truncation.outputLines - 1;
+        const nextOffset = endLineDisplay + 1;
+        outputText = truncation.content;
+        if (truncation.truncatedBy === 'lines') {
+          outputText += `\n\n[Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines}. Use offset=${nextOffset} to continue.]`;
+        } else {
+          outputText += `\n\n[Showing lines ${startLineDisplay}-${endLineDisplay} of ${totalFileLines} (${formatSize(DEFAULT_MAX_BYTES)} limit). Use offset=${nextOffset} to continue.]`;
+        }
+      } else if (userLimitedLines !== undefined && startLine + userLimitedLines < allLines.length) {
+        const remaining = allLines.length - (startLine + userLimitedLines);
+        const nextOffset = startLine + userLimitedLines + 1;
+        outputText = truncation.content;
+        outputText += `\n\n[${remaining} more lines in file. Use offset=${nextOffset} to continue.]`;
+      } else {
+        outputText = truncation.content;
+      }
+
+      return formatToolResult({
+        path: input.path,
+        content: outputText,
+        truncated: truncation.truncated,
+        totalLines: totalFileLines,
+      });
+    },
+  });
+}
+
+export const readFileTool = createReadFileTool();

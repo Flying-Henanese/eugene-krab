@@ -12,7 +12,16 @@ Read this before adding or changing agent tools, tool descriptions, skill discov
 - compact description
 - concurrency-safety flag
 
-The registry always includes core finance, browser/fetch/filesystem, memory, cron, heartbeat, subagent, and ask-user-question tools, then conditionally adds provider-backed search and A-share/X search tools based on environment variables.
+The registry defines core finance, browser/fetch/filesystem, memory, cron,
+heartbeat, subagent, and ask-user-question tools, then conditionally adds
+provider-backed search and A-share/X search tools based on environment variables.
+Memory and filesystem tools are created per run with trusted context. A null
+memory manager removes memory tools even when allowlisted; a scoped manager
+binds every memory tool to that private chat. Gateway/delegated file tools deny
+private runtime paths except reads of the exact files spilled by that Agent.
+Gateway runs omit the shared browser and global heartbeat tools to prevent
+alternate local-file access. See `gateway-and-channels.md` for scope/lifecycle
+and scheduled-run boundaries.
 
 Cron is registered through `createCronTool()` for each Agent run. It receives a
 trusted immutable `ToolRuntimeContext` when the run came from a gateway

@@ -1,5 +1,6 @@
 import { lstat } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve as resolvePath } from 'node:path';
+import type { ToolRuntimeContext } from '../../agent/tool-context.js';
 import { resolveToCwd } from './utils/path-utils.js';
 
 export function resolveSandboxPath(params: { filePath: string; cwd: string; root: string }): {
@@ -53,5 +54,18 @@ async function assertNoSymlink(relativePath: string, root: string): Promise<void
       }
       throw err;
     }
+  }
+}
+
+/** Gateway callers use memory tools for private state, never generic file paths. */
+export function assertRuntimeFileAccess(path: string, context?: ToolRuntimeContext, readOnly = false): void {
+  if (!context?.restrictPrivateFiles) return;
+  const absolute = resolvePath(path);
+  const privateRoot = resolvePath('.dexter');
+  // Treat the runtime directory as private under every spelling, including on case-insensitive filesystems.
+  const rel = relative(privateRoot.toLowerCase(), absolute.toLowerCase());
+  const isPrivate = rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+  if (isPrivate && !(readOnly && context.readableRuntimeFiles?.has(absolute))) {
+    throw new Error('Private runtime files are unavailable through workspace file tools');
   }
 }

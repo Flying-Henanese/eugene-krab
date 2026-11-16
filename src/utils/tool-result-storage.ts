@@ -6,6 +6,7 @@
  * The model can read the full result back via read_file if needed.
  */
 
+import { join } from 'node:path';
 import { existsSync, mkdirSync, writeFileSync } from 'fs';
 import { dexterPath } from './paths.js';
 
@@ -24,13 +25,15 @@ export function persistLargeResult(
   toolName: string,
   toolCallId: string,
   result: string,
+  namespace?: string,
 ): { preview: string; filePath: string } {
-  if (!existsSync(RESULTS_DIR)) {
-    mkdirSync(RESULTS_DIR, { recursive: true });
+  const resultDir = namespace ? join(RESULTS_DIR, namespace.replace(/[^a-zA-Z0-9_-]/g, '_')) : RESULTS_DIR;
+  if (!existsSync(resultDir)) {
+    mkdirSync(resultDir, { recursive: true });
   }
 
   const sanitizedId = toolCallId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const filePath = `${RESULTS_DIR}/${sanitizedId}.txt`;
+  const filePath = `${resultDir}/${sanitizedId}.txt`;
   writeFileSync(filePath, result, 'utf-8');
 
   const preview = result.slice(0, PREVIEW_CHARS);

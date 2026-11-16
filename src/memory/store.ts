@@ -1,7 +1,9 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, normalize, relative } from 'node:path';
+import { dirname, join, normalize, relative, resolve } from 'node:path';
 import type { MemoryReadOptions, MemoryReadResult, MemorySessionContext } from './types.js';
 import { estimateTokens } from '../utils/tokens.js';
+import { assertSandboxPath } from '../tools/filesystem/sandbox.js';
+import { assertMemoryScopeId } from './scope.js';
 import { getDexterDir } from '../utils/paths.js';
 
 const MEMORY_DIRNAME = 'memory';
@@ -17,10 +19,18 @@ export function formatDailyFileName(date: Date = new Date()): string {
 }
 
 export class MemoryStore {
-  constructor(private readonly baseDir: string = getDexterDir()) {}
+  constructor(private readonly baseDir: string = getDexterDir(), private readonly scopeId?: string) {
+    if (scopeId !== undefined) assertMemoryScopeId(scopeId);
+  }
 
   getMemoryDir(): string {
-    return join(this.baseDir, MEMORY_DIRNAME);
+    return this.scopeId ? join(this.baseDir, MEMORY_DIRNAME, 'scopes', this.scopeId) : join(this.baseDir, MEMORY_DIRNAME);
+  }
+
+  async getIndexPath(): Promise<string> {
+    const path = join(this.getMemoryDir(), 'index.sqlite');
+    for (const suffix of ['', '-wal', '-shm', '-journal']) await this.assertSafePath(path + suffix);
+    return path;
   }
 
   getChatHistoryPath(): string {
@@ -36,20 +46,24 @@ export class MemoryStore {
   }
 
   async ensureDirectoryExists(): Promise<void> {
+    await this.assertSafePath(this.getMemoryDir());
     await mkdir(this.getMemoryDir(), { recursive: true });
   }
 
   async readMemoryFile(path: string): Promise<string> {
     const resolved = this.resolveMemoryPath(path);
+    await this.assertSafePath(resolved);
     try {
       return await readFile(resolved, 'utf-8');
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       return '';
     }
   }
 
   async writeMemoryFile(path: string, content: string): Promise<void> {
     const resolved = this.resolveMemoryPath(path);
+    await this.assertSafePath(resolved);
     await mkdir(dirname(resolved), { recursive: true });
     await writeFile(resolved, content, 'utf-8');
   }
@@ -145,6 +159,12 @@ export class MemoryStore {
     };
   }
 
+  private async assertSafePath(path: string): Promise<void> {
+    if (!this.scopeId) return;
+    const root = dirname(resolve(this.baseDir));
+    await assertSandboxPath({ filePath: resolve(path), cwd: root, root });
+  }
+
   resolveMemoryPath(path: string): string {
     const memoryDir = this.getMemoryDir();
     const normalized = normalize(path);
@@ -152,6 +172,9 @@ export class MemoryStore {
     const rel = relative(memoryDir, candidate);
     if (rel.startsWith('..') || rel.includes('/../') || rel === '..') {
       throw new Error(`Path is outside memory directory: ${path}`);
+    }
+    if (this.scopeId && !this.isManagedMemoryFile(rel)) {
+      throw new Error('Scoped memory only accepts managed memory filenames');
     }
     return candidate;
   }

@@ -14,9 +14,9 @@ import type { SearchProviderId } from '../utils/env.js';
 import { skillTool, SKILL_TOOL_DESCRIPTION } from './skill.js';
 import { createWebFetch, WEB_FETCH_DESCRIPTION } from './fetch/web-fetch.js';
 import { browserTool, BROWSER_DESCRIPTION } from './browser/browser.js';
-import { readFileTool, READ_FILE_DESCRIPTION } from './filesystem/read-file.js';
-import { writeFileTool, WRITE_FILE_DESCRIPTION } from './filesystem/write-file.js';
-import { editFileTool, EDIT_FILE_DESCRIPTION } from './filesystem/edit-file.js';
+import { createReadFileTool, READ_FILE_DESCRIPTION } from './filesystem/read-file.js';
+import { createWriteFileTool, WRITE_FILE_DESCRIPTION } from './filesystem/write-file.js';
+import { createEditFileTool, EDIT_FILE_DESCRIPTION } from './filesystem/edit-file.js';
 import { GET_FINANCIALS_DESCRIPTION } from './finance/get-financials.js';
 import { GET_MARKET_DATA_DESCRIPTION } from './finance/get-market-data.js';
 import { READ_FILINGS_DESCRIPTION } from './finance/read-filings.js';
@@ -34,7 +34,7 @@ import {
 import { heartbeatTool, HEARTBEAT_TOOL_DESCRIPTION } from './heartbeat/heartbeat-tool.js';
 import { createCronTool, CRON_TOOL_DESCRIPTION } from './cron/cron-tool.js';
 import type { ToolRuntimeContext } from '../agent/tool-context.js';
-import { memoryGetTool, MEMORY_GET_DESCRIPTION, memorySearchTool, MEMORY_SEARCH_DESCRIPTION, memoryUpdateTool, MEMORY_UPDATE_DESCRIPTION } from './memory/index.js';
+import { createMemoryGetTool, MEMORY_GET_DESCRIPTION, createMemorySearchTool, MEMORY_SEARCH_DESCRIPTION, createMemoryUpdateTool, MEMORY_UPDATE_DESCRIPTION } from './memory/index.js';
 import { discoverSkills } from '../skills/index.js';
 import { createSpawnSubagent, SPAWN_SUBAGENT_DESCRIPTION } from './subagent/spawn-subagent.js';
 import { createAskUserQuestion, ASK_USER_QUESTION_DESCRIPTION } from './ask-user-question/ask-user-question.js';
@@ -102,7 +102,7 @@ export function getToolRegistry(model: string, toolContext?: ToolRuntimeContext)
     },
     {
       name: 'spawn_subagent',
-      tool: createSpawnSubagent(model),
+      tool: createSpawnSubagent(model, toolContext),
       description: SPAWN_SUBAGENT_DESCRIPTION,
       compactDescription: 'Delegate a focused sub-task to an isolated subagent. Emit multiple calls in one turn to run independent sub-tasks in parallel.',
       concurrencySafe: true,
@@ -130,21 +130,21 @@ export function getToolRegistry(model: string, toolContext?: ToolRuntimeContext)
     },
     {
       name: 'read_file',
-      tool: readFileTool,
+      tool: createReadFileTool(toolContext),
       description: READ_FILE_DESCRIPTION,
       compactDescription: 'Read a local file by path with line or byte-offset pagination for large files.',
       concurrencySafe: true,
     },
     {
       name: 'write_file',
-      tool: writeFileTool,
+      tool: createWriteFileTool(toolContext),
       description: WRITE_FILE_DESCRIPTION,
       compactDescription: 'Create or overwrite a file. Requires user approval.',
       concurrencySafe: false,
     },
     {
       name: 'edit_file',
-      tool: editFileTool,
+      tool: createEditFileTool(toolContext),
       description: EDIT_FILE_DESCRIPTION,
       compactDescription: 'Edit a file by replacing text. Requires user approval.',
       concurrencySafe: false,
@@ -165,21 +165,21 @@ export function getToolRegistry(model: string, toolContext?: ToolRuntimeContext)
     },
     {
       name: 'memory_search',
-      tool: memorySearchTool,
+      tool: createMemorySearchTool(toolContext?.memory ?? undefined),
       description: MEMORY_SEARCH_DESCRIPTION,
-      compactDescription: 'Search persistent memory and past conversations for stored facts and preferences.',
+      compactDescription: toolContext?.memory ? 'Search only this chat’s long-term and daily memory; legacy shared transcripts are excluded.' : 'Search persistent memory and past conversations for stored facts and preferences.',
       concurrencySafe: true,
     },
     {
       name: 'memory_get',
-      tool: memoryGetTool,
+      tool: createMemoryGetTool(toolContext?.memory ?? undefined),
       description: MEMORY_GET_DESCRIPTION,
       compactDescription: 'Read specific memory file sections by line range.',
       concurrencySafe: true,
     },
     {
       name: 'memory_update',
-      tool: memoryUpdateTool,
+      tool: createMemoryUpdateTool(toolContext?.memory ?? undefined),
       description: MEMORY_UPDATE_DESCRIPTION,
       compactDescription: 'Add, edit, or delete persistent memory entries.',
       concurrencySafe: false,
@@ -277,7 +277,15 @@ export function getToolRegistry(model: string, toolContext?: ToolRuntimeContext)
     });
   }
 
-  return tools;
+  return tools.filter(tool => {
+    if (toolContext?.memory === null && tool.name.startsWith('memory_')) return false;
+    // These tools expose shared browser state/local URLs or the global heartbeat file.
+    if (toolContext?.restrictPrivateFiles && ['browser', 'heartbeat'].includes(tool.name)) return false;
+    if (toolContext?.memory && tool.name.startsWith('memory_')) {
+      tool.tool.description += ' Access is restricted to the current private chat; scope cannot be supplied as a tool argument.';
+    }
+    return true;
+  });
 }
 
 /**

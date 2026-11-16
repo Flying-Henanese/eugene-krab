@@ -13,6 +13,7 @@ import type {
   TemporalDecayConfig,
   MMRConfig,
 } from './types.js';
+import { getDexterDir } from '../utils/paths.js';
 import { getSetting } from '../utils/config.js';
 
 const DEFAULT_CONFIG: MemoryRuntimeConfig = {
@@ -64,14 +65,43 @@ export class MemoryManager {
     return MemoryManager.instance;
   }
 
-  private readonly store = new MemoryStore();
+  /** A run owns this instance and must close it; no process-wide current-chat state. */
+  static createScoped(scopeId: string, baseDir = getDexterDir(), config: Partial<MemoryRuntimeConfig> = {}): MemoryManager {
+    return new MemoryManager({ ...resolveConfig(), ...config, indexSessions: false }, new MemoryStore(baseDir, scopeId), false);
+  }
+
+  private initializing: Promise<void> | null = null;
+  private closed = false;
   private db: MemoryDatabase | null = null;
   private indexer: MemoryIndexer | null = null;
   private initError: string | null = null;
 
-  private constructor(private readonly config: MemoryRuntimeConfig) {}
+  private constructor(
+    private readonly config: MemoryRuntimeConfig,
+    private readonly store = new MemoryStore(),
+    private readonly watchFiles = true,
+  ) {}
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      await this.initializing;
+    } finally {
+      this.indexer?.stopWatching();
+      this.db?.close();
+      this.db = null;
+      this.indexer = null;
+    }
+  }
 
   async initialize(): Promise<void> {
+    if (this.closed) throw new Error('Memory manager is closed');
+    if (!this.initializing) this.initializing = this.initializeStore();
+    await this.initializing;
+  }
+
+  private async initializeStore(): Promise<void> {
     if (!this.config.enabled) {
       return;
     }
@@ -86,7 +116,7 @@ export class MemoryManager {
     });
 
     try {
-      this.db = await MemoryDatabase.create(`${this.store.getMemoryDir()}/index.sqlite`);
+      this.db = await MemoryDatabase.create(await this.store.getIndexPath());
     } catch (error) {
       this.initError = error instanceof Error ? error.message : String(error);
       this.db = null;
@@ -107,13 +137,17 @@ export class MemoryManager {
       embeddingClient: client,
       indexSessions: this.config.indexSessions,
     });
-    this.indexer.startWatching();
+    if (this.watchFiles) this.indexer.startWatching();
 
     try {
-      await this.indexer.sync({ force: false });
+      await this.indexer.sync({ force: !this.watchFiles });
     } catch (error) {
       this.initError = error instanceof Error ? error.message : String(error);
     }
+  }
+
+  isEnabled(): boolean {
+    return this.config.enabled;
   }
 
   isAvailable(): boolean {
@@ -140,8 +174,10 @@ export class MemoryManager {
     if (!this.db || !this.indexer) {
       return [];
     }
+    if (!this.watchFiles) this.indexer.markDirty();
     if (this.indexer.isDirty()) {
-      await this.indexer.sync();
+      // Scoped instances have no watcher; replace persisted chunks so edits/deletes cannot leave stale recall.
+      await this.indexer.sync({ force: !this.watchFiles });
     }
 
     const client = createEmbeddingClient({

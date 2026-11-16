@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import { AIMessage, AIMessageChunk, SystemMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { StructuredToolInterface } from '@langchain/core/tools';
 import { callLlmWithMessages, streamLlmWithMessages } from '../model/llm.js';
@@ -20,6 +22,7 @@ import {
   selectToolsForIteration,
   shouldScheduleFinalization,
 } from './agent-finalization.js';
+import { resolveAgentMemory } from './memory-policy.js';
 import { MemoryManager } from '../memory/index.js';
 import { runMemoryFlush, shouldRunMemoryFlush } from '../memory/flush.js';
 import { resolveProvider } from '../providers.js';
@@ -52,6 +55,9 @@ export class Agent {
   private readonly signal?: AbortSignal;
   private readonly modelProvider?: AgentConfig['modelProvider'];
   private readonly memoryEnabled: boolean;
+  private readonly memoryManager?: MemoryManager;
+  private readonly readableRuntimeFiles: Set<string>;
+  private readonly resultNamespace?: string;
   private readonly messageQueue?: MessageQueue;
   private readonly reasoningEffort?: AgentConfig['reasoningEffort'];
   private readonly toolExecutionBudget?: AgentConfig['toolExecutionBudget'];
@@ -81,6 +87,9 @@ export class Agent {
     this.signal = config.signal;
     this.modelProvider = config.modelProvider;
     this.memoryEnabled = config.memoryEnabled ?? true;
+    this.memoryManager = config.toolContext?.memory ?? undefined;
+    this.readableRuntimeFiles = config.toolContext?.readableRuntimeFiles instanceof Set ? config.toolContext.readableRuntimeFiles : new Set();
+    this.resultNamespace = config.toolContext?.restrictPrivateFiles ? randomUUID() : undefined;
     this.messageQueue = config.messageQueue;
     this.reasoningEffort = config.reasoningEffort;
     this.toolExecutionBudget = config.toolExecutionBudget;
@@ -89,55 +98,75 @@ export class Agent {
   }
 
   static async create(config: AgentConfig = {}): Promise<Agent> {
-    const model = config.model ?? DEFAULT_MODEL;
-    let tools = getTools(model, config.toolContext, config.toolAllowlist);
-    // CLI-only tools (interactive prompts) are dropped on non-CLI channels
-    // (WhatsApp/gateway) and in headless runs, where there is no user at a keyboard.
-    const isCli = !config.channel || config.channel === 'cli';
-    if (!isCli) {
-      tools = tools.filter(t => !CLI_ONLY_TOOLS.has(t.name));
-    }
-    // The concurrency map is a name→bool lookup; extra entries are harmless since
-    // toolMap only holds the (possibly filtered) tools above.
-    const concurrencyMap = getToolConcurrencyMap(model, config.toolContext);
-
-    let systemPrompt: string;
-    if (config.systemPromptOverride) {
-      // Self-contained worker prompt: skip soul, rules, and memory context.
-      systemPrompt = config.systemPromptOverride;
-    } else {
-      const soulContent = await loadSoulDocument();
-      const rulesContent = await loadRulesDocument();
-      let memoryFiles: string[] = [];
-      let memoryContext: string | null = null;
-
-      if (config.memoryEnabled !== false) {
-        const memoryManager = await MemoryManager.get();
-        memoryFiles = await memoryManager.listFiles();
-        const session = await memoryManager.loadSessionContext();
-        if (session.text.trim()) {
-          memoryContext = session.text;
-        }
+    const memory = resolveAgentMemory(config);
+    const isRestricted = Boolean(config.toolContext?.restrictPrivateFiles || (config.channel && config.channel !== 'cli'));
+    config = {
+      ...config,
+      memoryEnabled: memory !== null,
+      toolContext: { ...config.toolContext, memory, restrictPrivateFiles: isRestricted, readableRuntimeFiles: new Set<string>() },
+    };
+    try {
+      const model = config.model ?? DEFAULT_MODEL;
+      let tools = getTools(model, config.toolContext, config.toolAllowlist);
+      // CLI-only tools (interactive prompts) are dropped on non-CLI channels
+      // (WhatsApp/gateway) and in headless runs, where there is no user at a keyboard.
+      const isCli = !config.channel || config.channel === 'cli';
+      if (!isCli) {
+        tools = tools.filter(t => !CLI_ONLY_TOOLS.has(t.name));
       }
+      // The concurrency map is a name→bool lookup; extra entries are harmless since
+      // toolMap only holds the (possibly filtered) tools above.
+      const concurrencyMap = getToolConcurrencyMap(model, config.toolContext);
 
-      systemPrompt = buildSystemPrompt(
-        model,
-        soulContent,
-        config.channel,
-        config.groupContext,
-        memoryFiles,
-        memoryContext,
-        rulesContent,
-        tools.map(tool => tool.name),
-      );
+      let systemPrompt: string;
+      if (config.systemPromptOverride) {
+        // Self-contained worker prompt: skip soul, rules, and memory context.
+        systemPrompt = config.systemPromptOverride;
+      } else {
+        const soulContent = await loadSoulDocument();
+        const rulesContent = await loadRulesDocument();
+        let memoryFiles: string[] = [];
+        let memoryContext: string | null = null;
+
+        if (config.memoryEnabled !== false) {
+          const memoryManager = memory ?? await MemoryManager.get();
+          memoryFiles = await memoryManager.listFiles();
+          const session = await memoryManager.loadSessionContext();
+          if (session.text.trim()) {
+            memoryContext = session.text;
+          }
+        }
+
+        systemPrompt = buildSystemPrompt(
+          model,
+          soulContent,
+          config.channel,
+          config.groupContext,
+          memoryFiles,
+          memoryContext,
+          rulesContent,
+          tools.map(tool => tool.name),
+        );
+      }
+      return new Agent(config, tools, systemPrompt, concurrencyMap);
+    } catch (error) {
+      await memory?.close();
+      throw error;
     }
-    return new Agent(config, tools, systemPrompt, concurrencyMap);
   }
 
   /**
    * Run the agent with streaming, concurrent tools, and microcompact.
    */
   async *run(query: string, inMemoryHistory?: InMemoryChatHistory): AsyncGenerator<AgentEvent> {
+    try {
+      yield* this.runInternal(query, inMemoryHistory);
+    } finally {
+      await this.memoryManager?.close();
+    }
+  }
+
+  private async *runInternal(query: string, inMemoryHistory?: InMemoryChatHistory): AsyncGenerator<AgentEvent> {
     const startTime = Date.now();
 
     if (this.tools.length === 0) {
@@ -261,7 +290,8 @@ export class Agent {
       toolMessages = toolMessages.map(tm => {
         const content = typeof tm.content === 'string' ? tm.content : JSON.stringify(tm.content);
         if (exceedsSizeCap(content)) {
-          const { preview, filePath } = persistLargeResult(tm.name ?? 'unknown', tm.tool_call_id, content);
+          const { preview, filePath } = persistLargeResult(tm.name ?? 'unknown', tm.tool_call_id, content, this.resultNamespace);
+          this.readableRuntimeFiles.add(resolve(filePath));
           return new ToolMessage({
             content: buildPersistedContent(filePath, preview, content.length),
             tool_call_id: tm.tool_call_id,
@@ -658,6 +688,7 @@ export class Agent {
         systemPrompt: this.systemPrompt,
         query,
         toolResults: fullToolResults,
+        memory: this.memoryManager,
         signal: this.signal,
       }).catch(() => ({ flushed: false, written: false as const }));
       memoryFlushState.alreadyFlushed = flushResult.flushed;
