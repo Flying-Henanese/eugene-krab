@@ -33,6 +33,7 @@ every Feishu or A-share change. Global repository rules remain in `AGENTS.md`.
   `AGENTS.md`.
 - Credentials, file tools, gateway access, and data handling: `checklists/security.md`
 - Coding conventions: `standards/coding.md`
+- Repository linter (import boundaries, coding invariants, harness docs, loop schema): [tools/linter/README.md](../tools/linter/README.md) (`bun run lint`)
 - Known fixes and symptoms: `troubleshooting/`
 - Multi-step execution plans: `plans/`
 - Important validation/debug run notes: `runs/`

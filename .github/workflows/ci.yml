@@ -16,6 +16,8 @@ jobs:
         include:
           - task: typecheck
             command: bun run typecheck
+          - task: lint
+            command: bun run lint
           - task: test
             command: bun test
     steps:

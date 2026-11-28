@@ -11,6 +11,7 @@ Read this before changing commands, environment variables, provider selection, g
 - Gateway: `bun run gateway`
 - WhatsApp login/setup: `bun run gateway:login`
 - Type-check: `bun run typecheck`
+- Lint: `bun run lint` (auto-fix safe patches: `bun run lint:fix`)
 - Tests: `bun test`
 
 `package.json` also contains a `postinstall` hook that installs Playwright Chromium.

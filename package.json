@@ -12,7 +12,9 @@
     "dev": "bun --watch run src/index.tsx",
     "gateway": "bun src/gateway/index.ts run",
     "gateway:login": "bun src/gateway/index.ts login",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tools/linter/tsconfig.json",
+    "lint": "bun tools/linter/runner.ts",
+    "lint:fix": "bun tools/linter/runner.ts --apply-patches",
     "test": "bun test",
     "test:watch": "bun test --watch",
     "postinstall": "playwright install chromium"

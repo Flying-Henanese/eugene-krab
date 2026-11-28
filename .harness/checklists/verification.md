@@ -4,6 +4,7 @@ Use this before claiming a change is done.
 
 ## Minimum For Docs-Only Harness Changes
 
+- `bun run lint -- --take HARNESS_DOCS,LOOP_STATE_SCHEMA` (or `bun run lint`)
 - `git diff --check`
 - A targeted grep/readback that verifies `AGENTS.md` points to `.harness/README.md`.
 - A targeted grep/readback that verifies `.harness/README.md` routes key task types to context files.
@@ -21,6 +22,7 @@ Bun tests and type checking are not required when only documentation changes.
 
 - Focused `bun test` files for the touched module.
 - `bun run typecheck`
+- `bun run lint`
 - `git diff --check`
 
 ## Gateway Changes
