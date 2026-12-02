@@ -98,6 +98,56 @@ test('gateway chats isolate tools and prompt recall through interleaved runs and
   expect(requests.some(req => req.system.includes('amber otter') && req.system.includes('violet heron'))).toBe(false);
 });
 
+test('a restarted process reads only the memory of each Feishu private chat', async () => {
+  await Promise.all([
+    runAgentForMessage(request('A', 'save amber otter')),
+    runAgentForMessage(request('B', 'save violet heron')),
+  ]);
+  const child = Bun.spawn([process.execPath, '--no-env-file', '--eval', `
+    import { MemoryManager } from ${JSON.stringify(new URL('../memory/index.ts', import.meta.url).pathname)};
+    import { createMemoryScopeId } from ${JSON.stringify(new URL('../memory/scope.ts', import.meta.url).pathname)};
+    const results = [];
+    for (const chatId of ['A', 'B']) {
+      const memory = MemoryManager.createScoped(createMemoryScopeId({ channel: 'feishu', accountId: 'acct', chatId }));
+      try { results.push((await memory.loadSessionContext()).text); } finally { await memory.close(); }
+    }
+    process.stdout.write(JSON.stringify(results));
+  `], { cwd, stdout: 'pipe', stderr: 'pipe' });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+  ]);
+  expect(exitCode, stderr).toBe(0);
+  const [chatA, chatB] = JSON.parse(stdout) as [string, string];
+  expect(chatA).toContain('amber otter');
+  expect(chatA).not.toContain('violet heron');
+  expect(chatB).toContain('violet heron');
+  expect(chatB).not.toContain('amber otter');
+});
+
+test('the turn callback sees consumed message IDs and a separate final answer for late follow-ups', async () => {
+  const first = request('A', 'save amber otter');
+  const turns: Array<{ ids: Array<string | undefined>; completed: boolean; answer: string }> = [];
+  let queued = false;
+  await runAgentForMessage({ ...first, messageId: 'first', onEvent: event => {
+    if (event.type === 'tool_start' && !queued) {
+      queued = true;
+      enqueueForSession(first.sessionKey, first.model, '请保留单位', 'next', 'mid-turn');
+    }
+  }, onTurnComplete: turn => {
+    turns.push({ ids: turn.messages.map(message => message.id), completed: turn.completed, answer: turn.answer });
+    if (turns.length === 1) enqueueForSession(first.sessionKey, first.model, 'save copper fox', 'next', 'late');
+  } });
+  expect(turns.map(({ ids, completed }) => ({ ids, completed }))).toEqual([
+    { ids: ['first', 'mid-turn'], completed: true }, { ids: ['late'], completed: true },
+  ]);
+  expect(turns[0]?.answer).not.toBe(turns[1]?.answer);
+  const outcomes: boolean[] = [];
+  await runAgentForMessage({ ...request('B', 'save violet heron'), maxIterations: 1, messageId: 'exhausted',
+    onTurnComplete: turn => { outcomes.push(turn.completed); },
+  });
+  expect(outcomes).toEqual([false]);
+});
+
 test('scheduled and unidentified runs reject memory calls and never load shared private context', async () => {
   const legacy = new MemoryStore();
   await legacy.ensureDirectoryExists();

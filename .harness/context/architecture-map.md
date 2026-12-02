@@ -14,6 +14,7 @@ Read this when changing module boundaries, tracing request flow, or deciding whe
 - Skills: `src/skills/` stores SKILL.md workflows exposed through the `skill` tool.
 - Gateway: `src/gateway/` adapts chat-channel messages into agent runs and sends responses back through channel plugins.
 - Memory: `src/memory/` manages persistent memory, indexing, retrieval, and session context.
+- Optional Notion archive and personal binding: `src/integrations/notion/` owns OAuth, setup, research capture, immutable sync snapshots, recovery and workspace queries. `src/gateway/channels/feishu/notion.ts` binds tools to the eligible private chat and `notion-research.ts` scopes write intent to the current message. See [Notion archive](notion-archive.md).
 - Cron/heartbeat: `src/cron/` and `src/gateway/heartbeat/` support scheduled or periodic research workflows.
 
 ## Agent Loop
@@ -34,6 +35,8 @@ becomes the final answer; research workers reserve a tool-free final iteration.
 ## Gateway Flow
 
 `src/gateway/index.ts` loads `.env`, parses the gateway command, optionally performs WhatsApp login, and starts `startGateway()`. Gateway config is loaded from `.dexter/gateway.json` by default unless `DEXTER_GATEWAY_CONFIG` overrides it.
+
+`handleFeishuInbound` first consumes `/notion` controls before body logging, session metadata/queues and Agent execution. Other messages follow the normal route. Personal enrollment uses the trusted inbound account/sender/chat, independently of private-memory scope.
 
 Channel plugins should implement the shared channel interface and be registered through the gateway channel manager. Feishu and WhatsApp should stay channel-specific at the edge; common routing/session behavior belongs in `src/gateway/`.
 

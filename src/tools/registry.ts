@@ -39,6 +39,8 @@ import { discoverSkills } from '../skills/index.js';
 import { createSpawnSubagent, SPAWN_SUBAGENT_DESCRIPTION } from './subagent/spawn-subagent.js';
 import { createAskUserQuestion, ASK_USER_QUESTION_DESCRIPTION } from './ask-user-question/ask-user-question.js';
 import { createBash, BASH_TOOL_DESCRIPTION } from './bash/bash-tool.js';
+import { createNotionWorkspaceTools } from './notion-workspace.js';
+import { createNotionArchiveTools } from './notion-archive.js';
 
 /**
  * A registered tool with its rich description for system prompt injection.
@@ -186,6 +188,9 @@ export function getToolRegistry(model: string, toolContext?: ToolRuntimeContext)
     },
   ];
 
+  if (toolContext?.notionWorkspace) tools.push(...createNotionWorkspaceTools(toolContext.notionWorkspace));
+  if (toolContext?.notionArchive) tools.push(...createNotionArchiveTools(toolContext.notionArchive));
+
   // Build web_search as a fallback chain over whichever providers have keys configured.
   // The user's preferred provider (set via /search) is tried first; the others act as fallbacks.
   const allWebSearchProviders: WebSearchProvider[] = [];
@@ -326,8 +331,9 @@ export function getTools(
 export function buildCompactToolDescriptions(
   model: string,
   toolAllowlist?: readonly string[],
+  toolContext?: ToolRuntimeContext,
 ): string {
-  return getToolRegistry(model)
+  return getToolRegistry(model, toolContext)
     .filter((t) => !toolAllowlist || toolAllowlist.includes(t.name))
     .map((t) => `- **${t.name}**: ${t.compactDescription}`)
     .join('\n');

@@ -65,7 +65,28 @@ Scheduled Feishu tasks:
 - Target-bound cron delivery never selects a recipient from recent session metadata. Version-1 targetless jobs stay explicit legacy records and use only an explicit WhatsApp compatibility path when needed. The global heartbeat has the same WhatsApp-only boundary and is never redirected to a recent Feishu chat.
 - Actionable-result duplicate suppression remains process-local in this first release; a gateway restart can permit the same alert text once again.
 
-The current scope still excludes group chats, webhooks, images, per-tool progress updates, and project-local allowlists.
+Notion personal controls:
+
+- `src/gateway/channels/feishu/notion.ts` consumes `/notion pair`, `status`,
+  `confirm`, `pause` and `disconnect` before normal body logging, session metadata,
+  Agent queues and processing cards. Disabled Notion controls are also consumed.
+- Identity comes from inbound `accountId`, `senderOpenId`, `chatId`; missing sender
+  identity fails closed. An administrator's one-time ticket permits first caller
+  enrollment. Later management requires that exact caller, retained after unlinking.
+- Ordinary private-chat text is required; `post` rich text is ignored. OAuth
+  callback alone does not connect; original-chat confirmation gates binding.
+- Initialization ambiguity is reported for administrator repair, not treated as
+  an expired login. See [current mechanisms](notion-archive.md) and
+  [setup/recovery workflow](../workflows/notion-personal-setup.md).
+- Feishu private-chat runs get Notion workspace and research archive tools when
+  the exact inbound account/sender/chat has an enabled, initialized binding.
+  Only that caller can append text to the active turn. Completed, delivered
+  research uses the original messages and per-turn final answer. Explicit
+  archive writes get their own turn and do not authorize later messages.
+  Scheduled and delegated runs do not inherit the Notion tools.
+
+The current scope still excludes group chats, webhooks, images, per-tool progress
+updates and general project-local allowlists.
 
 ## Gateway Config
 

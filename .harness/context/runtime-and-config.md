@@ -27,6 +27,7 @@ Common environment variables are documented in `env.example`. Key groups:
 - GLM 5.3 reasoning: `GLM_REASONING_EFFORT`, `GLM_SUBAGENT_REASONING_EFFORT`, `GLM_ANALYSIS_SUBAGENT_REASONING_EFFORT`; supported values are `max`, `high`, and `low`.
 - Finance/search: `FINANCIAL_DATASETS_API_KEY`, `TUSHARE_TOKEN`, `EXASEARCH_API_KEY`, `PERPLEXITY_API_KEY`, `TAVILY_API_KEY`, `LANGSEARCH_API_KEY`, `X_BEARER_TOKEN`
 - Feishu: `FEISHU_APP_ID`, `FEISHU_APP_SECRET`
+- Optional Notion archive/personal binding: `NOTION_ARCHIVE_KEY`, `NOTION_OAUTH_REDIRECT_URI`, `NOTION_OAUTH_LISTEN_PORT`, `NOTION_OAUTH_BIND_HOST`; see [Notion mechanisms](notion-archive.md) and [setup workflow](../workflows/notion-personal-setup.md).
 - LangSmith: `LANGSMITH_API_KEY`, `LANGSMITH_ENDPOINT`, `LANGSMITH_PROJECT`, `LANGSMITH_TRACING`
 
 Never commit `.env`, real credentials, `.dexter/credentials`, or private runtime data.
@@ -75,32 +76,73 @@ Bash permissions live in the optional `permissions` section of
 The CLI's permanent approval option adds an allow rule without replacing other
 settings. This adds no environment variables or gateway configuration fields.
 
-## ECS Workbench Deployment
+## ECS Deployment And Administration
 
-The authorized deployment target for this project is an Alibaba Cloud ECS instance accessed through the locally configured Workbench CLI. Workbench credentials stay on the operator's machine in the CLI credential profile; never add AccessKey values, STS tokens, SSH keys, `.env` contents, or `~/.workbench/config.json` to this repository.
+Use locally configured Workbench CLI for ECS commands. Workbench credentials
+stay on the operator's computer; do not add AccessKeys, STS tokens, SSH keys,
+`.env` contents or `~/.workbench/config.json` to the repository. Alibaba Cloud
+Client supplies the optional authorization tunnel; it is a separate role.
 
-- Instance ID: `i-uf6isgy1aeg3ut4txhzc`
-- Region: `cn-shanghai`
-- Project directory on ECS: `/home/eugene-krab`
+As last verified on 2026-11-20:
 
-Use `workbench exec` with the instance ID and region above for remote checks and deployment operations. The standard read-only health check is:
+| Item | Active value |
+| --- | --- |
+| Instance / region | `i-uf6isgy1aeg3ut4txhzc` / `cn-shanghai` |
+| Original checkout | `/home/eugene-krab` |
+| Active source snapshot | `/home/eugene-krab/releases/notion-workspace-20261120-ecs02` |
+| Image | `dexter-gateway:notion-workspace-20261120-ecs02` |
+| Compose project / container | `eugene-krab` / `dexter-gateway` |
+| Private environment | Host `/home/eugene-krab/.env`, referenced by the release's `.env` symlink |
+| Private runtime mount | Host `/home/eugene-krab/.dexter` → container `/app/.dexter` |
+| Callback | Host `127.0.0.1:17893` → container 17893; container explicitly binds `0.0.0.0` |
 
-```bash
+The active image contains the locally verified source snapshot, including
+uncommitted Notion work. The original checkout's Git HEAD does not identify
+that deployed snapshot. Verify the running image and release manifest;
+checksums, image ID and acceptance evidence are in
+[the deployment record](../runs/2026-11-20-notion-workspace-ecs.md).
+
+Read-only container health check:
+
+```sh
 workbench exec \
   --instance-id i-uf6isgy1aeg3ut4txhzc \
   --region cn-shanghai \
-  --command 'cd /home/eugene-krab && git status --short && docker compose ps --all' \
-  --output json
+  --command 'docker inspect dexter-gateway --format "{{.Config.Image}} {{.State.Status}} restart={{.RestartCount}}"'
 ```
 
-For an explicitly requested deployment, fast-forward the ECS checkout and recreate the gateway service with the committed Compose configuration:
+For an authorized restart of the current deployment, use all three active files:
 
-```bash
+```sh
 workbench exec \
   --instance-id i-uf6isgy1aeg3ut4txhzc \
   --region cn-shanghai \
-  --command 'cd /home/eugene-krab && git pull --ff-only origin main && docker compose up -d --no-build --force-recreate dexter-gateway' \
-  --output json
+  --command 'cd /home/eugene-krab/releases/notion-workspace-20261120-ecs02 && docker compose -p eugene-krab -f docker-compose.yml -f docker-compose.notion.yml -f docker-compose.ecs.yml restart dexter-gateway'
 ```
 
-Before reporting success, verify the remote commit, container state, and recent gateway logs. Preserve the host-mounted `.dexter` runtime state; it contains local gateway configuration and must not be replaced by repository files.
+`docker-compose.ecs.yml` and `rollback.sh` are deployment-generated files on
+ECS, not missing repository files. The override selects the snapshot image and
+preserves the original runtime mount. For image/environment changes, use the
+same configuration with `up -d --no-build --force-recreate` only after preparing
+and validating the new image/environment. Restart alone does not apply changes
+to the container's environment.
+
+Do not use a root-checkout `git pull && docker compose up` as the current update
+procedure: the old base Compose selects the old image/source and lacks callback
+wiring. Future deployments must inspect current mounts/configuration, prepare a
+verified source/image and preserve private state. No new deployment is implied
+by a documentation update.
+
+The active release's `rollback.sh` restores `notion-workspace-20261120-ecs01`. Earlier
+rollback points are recorded in [the first Notion deployment record](../runs/2026-11-17-notion-ecs-binding.md).
+Rollback preserves private Notion state and its key. Invoke it with appropriate
+authorization, then verify container state and Feishu readiness.
+
+The server has approximately 1.7 GiB RAM and no swap. Heavy container compilation
+and full tests caused resource pressure during this rollout and did not finish.
+Run those checks locally; use bounded live checks and resource-limited isolated
+Notion tests on ECS. Do not report unfinished Linux full tests as passed.
+
+Initial server authorization, ambiguity recovery and renewed authorization use
+[the personal setup workflow](../workflows/notion-personal-setup.md). Normal
+Notion use/refresh survives restart and does not depend on a local tunnel.

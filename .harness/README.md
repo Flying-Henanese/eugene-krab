@@ -21,6 +21,10 @@ every Feishu or A-share change. Global repository rules remain in `AGENTS.md`.
 - Runtime boundaries and module map: `context/architecture-map.md`
 - Bun commands, environment variables, and local state: `context/runtime-and-config.md`
 - Agent tools, skills, subagents, and tool registry behavior: `context/tools-skills-and-subagents.md`
+- Notion archive and live Feishu workspace queries, including page layout, relation semantics and phase 2 status: `context/notion-archive.md`
+- Notion local/ECS authorization, Alibaba Cloud Client tunnel and initialization repair: `workflows/notion-personal-setup.md`
+- [Notion live query errors, saved-view requirements and partial results](troubleshooting/feishu.md#notion-workspace-query-fails-or-returns-partial-data)
+- Active ECS source snapshot, Compose files, mounts and rollback: `context/runtime-and-config.md`
 - Feishu, WhatsApp, gateway routing, and chat channels: `context/gateway-and-channels.md`
 - Financial data sources, A-share single-stock orchestration, neutral technical output, offline strategy research, and web-search pairing: `context/market-data-sources.md`
 - For any code change: `checklists/code-change.md` before editing and

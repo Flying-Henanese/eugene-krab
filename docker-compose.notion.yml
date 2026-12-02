@@ -1,0 +1,9 @@
+# Opt-in only: docker compose -f docker-compose.yml -f docker-compose.notion.yml ...
+# Forward local 17893 to ECS 17893 with Alibaba Cloud Client while authorizing.
+services:
+  dexter-gateway:
+    environment:
+      NOTION_OAUTH_BIND_HOST: 0.0.0.0
+      NOTION_OAUTH_LISTEN_PORT: "17893"
+    ports:
+      - "127.0.0.1:17893:17893"

@@ -32,6 +32,14 @@ China technical analysis is exposed through three prompt-level surfaces over one
 
 Tool, skill, and subagent selection is performed by the main model from prompt-visible descriptions; the gateway does not contain a keyword router for finance phrases. Ordinary one-company synthesis stays in the main agent. `analysis` subagents are reserved for independent company lanes in comparisons or unusually dense multi-year statement work, after which the main agent performs the like-for-like synthesis.
 
+An optional Notion downstream archive and personal Feishu binding are implemented
+and verified on ECS. Trusted `/notion` controls manage pairing, status,
+confirmation, pause and disconnection. The bound private chat has tools for the
+workspace overview, watched stocks, dynamics and reviews. The local checkout
+also captures completed research and supports explicit saving, sync status
+and readback of archived reports.
+[Notion mechanisms and verification status](notion-archive.md)
+
 ## Historical Design References
 
 - Feishu WSClient design: `docs/superpowers/specs/2026-07-01-feishu-wsclient-design.md`

@@ -146,6 +146,7 @@ export class Agent {
           memoryContext,
           rulesContent,
           tools.map(tool => tool.name),
+          config.toolContext,
         );
       }
       return new Agent(config, tools, systemPrompt, concurrencyMap);
@@ -343,7 +344,8 @@ export class Agent {
       const drainResult = this.drainQueue();
       if (drainResult) {
         messages.push(new HumanMessage(drainResult.text));
-        yield { type: 'queue_drain', messageCount: drainResult.count, mergedText: drainResult.text, texts: drainResult.texts } as QueueDrainEvent;
+        yield { type: 'queue_drain', messageCount: drainResult.texts.length, mergedText: drainResult.text,
+          texts: drainResult.texts, messages: drainResult.messages } as QueueDrainEvent;
       }
     }
 
@@ -535,7 +537,7 @@ export class Agent {
    * Drain all queued messages, merge into a single text block.
    * Returns null if the queue is empty or not configured.
    */
-  private drainQueue(): { text: string; count: number; texts: string[] } | null {
+  private drainQueue(): { text: string; texts: string[]; messages: NonNullable<QueueDrainEvent['messages']> } | null {
     if (!this.messageQueue || this.messageQueue.isEmpty()) {
       return null;
     }
@@ -544,8 +546,8 @@ export class Agent {
     const texts = messages.map(m => m.text);
     return {
       text: texts.join('\n\n'),
-      count: messages.length,
       texts,
+      messages: messages.map(({ id, text }) => ({ id, text })),
     };
   }
 
@@ -561,6 +563,7 @@ export class Agent {
     yield {
       type: 'done',
       answer: responseText,
+      completed: true,
       toolCalls: ctx.scratchpad.getToolCallRecords(),
       iterations: ctx.iteration,
       totalTime,

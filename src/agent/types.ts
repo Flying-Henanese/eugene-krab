@@ -261,6 +261,8 @@ export interface QueueDrainEvent {
   mergedText: string;
   /** Each drained message, in the order they were merged. */
   texts: string[];
+  /** Original channel messages consumed in this round, in injection order. */
+  messages?: Array<{ id?: string; text: string }>;
 }
 
 /**
@@ -296,6 +298,8 @@ export interface CompactionEvent {
 export interface DoneEvent {
   type: 'done';
   answer: string;
+  /** A model-produced final answer, including any explicitly reported evidence gaps. */
+  completed?: true;
   toolCalls: Array<{ tool: string; args: Record<string, unknown>; result: string }>;
   iterations: number;
   totalTime: number;

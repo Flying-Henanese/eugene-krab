@@ -43,6 +43,9 @@ import {
 import type { GroupContext } from '../agent/prompts.js';
 import { appendFileSync } from 'node:fs';
 import { dexterPath } from '../utils/paths.js';
+import { startNotionRuntime, type NotionRuntime } from '../integrations/notion/runtime.js';
+import { bindNotionWorkspace, handleNotionFeishuCommand, type FeishuNotionWorkspace } from './channels/feishu/notion.js';
+import { bindResearchTools, mentionsArchiveWrite, notionWriteIntent } from './channels/feishu/notion-research.js';
 
 const LOG_PATH = dexterPath('gateway-debug.log');
 function debugLog(msg: string) {
@@ -50,6 +53,7 @@ function debugLog(msg: string) {
 }
 
 export type GatewayService = {
+  notion?: NotionRuntime;
   stop: () => Promise<void>;
   snapshot: () => Record<string, Record<string, { accountId: string; running: boolean; connected?: boolean }>>;
 };
@@ -265,11 +269,22 @@ const defaultFeishuInboundDependencies: FeishuInboundDependencies = {
   sendMessage: sendMessageFeishu,
 };
 
+// Queue text shares the first message's tool context, so it must share its caller.
+const activeNotionRuns = new Map<string, NonNullable<ReturnType<typeof bindNotionWorkspace>>>();
+
 export async function handleFeishuInbound(
   cfg: GatewayConfig,
   inbound: FeishuInboundMessage,
   dependencies: FeishuInboundDependencies = defaultFeishuInboundDependencies,
+  personal?: NotionRuntime['personal'],
+  archive?: FeishuNotionWorkspace,
 ): Promise<void> {
+  if (await handleNotionFeishuCommand(inbound, personal, async (body) => {
+    const account = dependencies.resolveAccount(cfg, inbound.accountId);
+    if (!account.appId || !account.appSecret) throw new Error('Feishu credentials are missing.');
+    await dependencies.sendMessage({ appId: account.appId, appSecret: account.appSecret, chatId: inbound.chatId, body });
+  })) return;
+
   const bodyPreview = elide(inbound.body.replace(/\n/g, ' '), 50);
   console.log(`Inbound Feishu message ${inbound.chatId} (${inbound.body.length} chars): "${bodyPreview}"`);
   dependencies.debugLog(`[gateway] handleFeishuInbound chatId=${inbound.chatId} body="${inbound.body.slice(0, 30)}..."`);
@@ -293,15 +308,56 @@ export async function handleFeishuInbound(
 
   const account = dependencies.resolveAccount(cfg, route.accountId);
   let processingMessageId: string | null = null;
+  let notionWorkspace: ReturnType<typeof bindNotionWorkspace>;
+  const send = async (body: string) => {
+    if (!account.appId || !account.appSecret) throw new Error('Feishu credentials are missing. Set FEISHU_APP_ID and FEISHU_APP_SECRET.');
+    await dependencies.sendMessage({ appId: account.appId, appSecret: account.appSecret, chatId: inbound.chatId, body });
+  };
+  const deliverAnswer = async (body: string, startedAt: number) => {
+    const text = body.trim();
+    if (!text) return;
+    if (processingMessageId && account.appId && account.appSecret) {
+      try {
+        await dependencies.updateProcessingCard({ appId: account.appId, appSecret: account.appSecret,
+          messageId: processingMessageId, chatId: inbound.chatId, body: text });
+        processingMessageId = null;
+        console.log(`Updated Feishu reply card (${body.length} chars, ${Date.now() - startedAt}ms)`);
+        dependencies.debugLog(`[gateway] feishu processing card updated with reply`);
+        return;
+      } catch {
+        dependencies.debugLog(`[gateway] feishu processing card update failed; sending standalone reply`);
+      }
+    }
+    await send(text);
+    processingMessageId = null;
+    console.log(`Sent Feishu reply (${body.length} chars, ${Date.now() - startedAt}ms)`);
+    dependencies.debugLog(`[gateway] feishu reply sent`);
+  };
 
   try {
     const { model, modelProvider } = resolveGatewayAgentModel(cfg);
 
-    if (!dependencies.claimSessionForRun(route.sessionKey, model)) {
-      dependencies.debugLog(`[gateway] agent busy for feishu session=${route.sessionKey}, enqueueing`);
-      dependencies.enqueueForSession(route.sessionKey, model, inbound.body);
+    const active = activeNotionRuns.get(route.sessionKey);
+    const workspace = bindNotionWorkspace(inbound, archive);
+    const intent = notionWriteIntent(inbound.body);
+    const isArchiveWrite = Boolean(intent) || (Boolean(workspace?.research) && mentionsArchiveWrite(inbound.body));
+    if (intent && !workspace?.research) {
+      await send('当前飞书私聊尚未启用 Notion 研究归档。请用 /notion status 查看绑定和初始化状态。');
       return;
     }
+    if (!dependencies.claimSessionForRun(route.sessionKey, model)) {
+      if (active && !active.matches(inbound)) return;
+      if (isArchiveWrite) {
+        await send('当前对话仍在处理。请等回答完成后重新发送这条 Notion 操作请求。');
+        return;
+      }
+      dependencies.debugLog(`[gateway] agent busy for feishu session=${route.sessionKey}, enqueueing`);
+      dependencies.enqueueForSession(route.sessionKey, model, inbound.body, 'next', inbound.id);
+      return;
+    }
+    notionWorkspace = workspace;
+    if (notionWorkspace) activeNotionRuns.set(route.sessionKey, notionWorkspace);
+    else activeNotionRuns.delete(route.sessionKey);
 
     if (
       cfg.channels.feishu.processingCard.enabled &&
@@ -323,54 +379,56 @@ export async function handleFeishuInbound(
 
     dependencies.debugLog(`[gateway] running feishu agent for session=${route.sessionKey}`);
     const startedAt = Date.now();
+    const research = notionWorkspace?.research;
+    const baseContext = {
+      ...(notionWorkspace ? { notionWorkspace: notionWorkspace.read } : {}),
+      scheduledTaskCaller: {
+        channel: 'feishu' as const,
+        accountId: route.accountId,
+        chatId: inbound.chatId,
+        agentId: route.agentId,
+        ...(inbound.senderOpenId ? { senderOpenId: inbound.senderOpenId } : {}),
+      },
+    };
+    let delivered = false;
     const answer = await dependencies.runAgentForMessage({
       sessionKey: route.sessionKey,
       query: inbound.body,
       model,
       modelProvider,
       channel: 'feishu',
-      toolContext: {
-        scheduledTaskCaller: {
-          channel: 'feishu',
-          accountId: route.accountId,
-          chatId: inbound.chatId,
-          agentId: route.agentId,
-          ...(inbound.senderOpenId ? { senderOpenId: inbound.senderOpenId } : {}),
+      toolContext: research ? { ...baseContext, notionArchive: bindResearchTools(research, intent) } : baseContext,
+      ...(research ? {
+        messageId: inbound.id,
+        deferQueuedMessages: isArchiveWrite,
+        followUpToolContext: { ...baseContext, notionArchive: bindResearchTools(research) },
+        onTurnComplete: async (turn) => {
+          const answer = turn.answer.trim();
+          const capture = !isArchiveWrite || turn.messages[0]?.id !== inbound.id;
+          let captureFailed = false;
+          if (capture) {
+            try { research.capture({ ...turn, answer: '', completed: false }); }
+            catch { captureFailed = true; }
+          }
+          if (answer) {
+            await deliverAnswer(answer, startedAt);
+            delivered = true;
+          }
+          if (capture && turn.completed && answer && !captureFailed) {
+            try { research.capture({ ...turn, answer }); }
+            catch { captureFailed = true; }
+          }
+          if (captureFailed) {
+            await send('这次回答未能记录到本地研究档案，暂时无法用「保存刚才的分析」归档。');
+          }
         },
-      },
+      } : {}),
     });
     const durationMs = Date.now() - startedAt;
 
+    if (delivered) return;
     if (answer.trim()) {
-      if (!account.appId || !account.appSecret) {
-        throw new Error('Feishu credentials are missing. Set FEISHU_APP_ID and FEISHU_APP_SECRET.');
-      }
-
-      if (processingMessageId) {
-        try {
-          await dependencies.updateProcessingCard({
-            appId: account.appId,
-            appSecret: account.appSecret,
-            messageId: processingMessageId,
-            chatId: inbound.chatId,
-            body: answer.trim(),
-          });
-          console.log(`Updated Feishu reply card (${answer.length} chars, ${durationMs}ms)`);
-          dependencies.debugLog(`[gateway] feishu processing card updated with reply`);
-          return;
-        } catch {
-          dependencies.debugLog(`[gateway] feishu processing card update failed; sending standalone reply`);
-        }
-      }
-
-      await dependencies.sendMessage({
-        appId: account.appId,
-        appSecret: account.appSecret,
-        chatId: inbound.chatId,
-        body: answer.trim(),
-      });
-      console.log(`Sent Feishu reply (${answer.length} chars, ${durationMs}ms)`);
-      dependencies.debugLog(`[gateway] feishu reply sent`);
+      await deliverAnswer(answer, startedAt);
     } else {
       console.log(`Agent returned empty Feishu response (${durationMs}ms)`);
       if (processingMessageId && account.appId && account.appSecret) {
@@ -404,11 +462,16 @@ export async function handleFeishuInbound(
     const msg = err instanceof Error ? err.message : String(err);
     console.log(`Error: ${msg}`);
     dependencies.debugLog(`[gateway] FEISHU ERROR: ${msg}`);
+  } finally {
+    if (notionWorkspace && activeNotionRuns.get(route.sessionKey) === notionWorkspace) {
+      activeNotionRuns.delete(route.sessionKey);
+    }
   }
 }
 
 export async function startGateway(params: { configPath?: string } = {}): Promise<GatewayService> {
   const cfg = loadGatewayConfig(params.configPath);
+  let notion: NotionRuntime | undefined;
   const whatsappPlugin = createWhatsAppPlugin({
     loadConfig: () => loadGatewayConfig(params.configPath),
     onMessage: async (inbound) => {
@@ -423,7 +486,7 @@ export async function startGateway(params: { configPath?: string } = {}): Promis
   const feishuPlugin = createFeishuPlugin({
     onMessage: async (inbound) => {
       const current = loadGatewayConfig(params.configPath);
-      await handleFeishuInbound(current, inbound);
+      await handleFeishuInbound(current, inbound, defaultFeishuInboundDependencies, notion?.personal, notion?.archive);
     },
   });
   const feishuManager = createChannelManager({
@@ -436,9 +499,19 @@ export async function startGateway(params: { configPath?: string } = {}): Promis
   ensureHeartbeatCronJob(params.configPath);
   const cron = startCronRunner({ configPath: params.configPath });
 
+  try { notion = startNotionRuntime(); }
+  catch (error) {
+    cron.stop();
+    await whatsappManager.stopAll();
+    await feishuManager.stopAll();
+    throw error;
+  }
+
   return {
+    notion,
     stop: async () => {
       cron.stop();
+      await notion?.stop();
       await whatsappManager.stopAll();
       await feishuManager.stopAll();
     },

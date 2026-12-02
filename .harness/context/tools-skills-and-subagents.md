@@ -40,6 +40,16 @@ Main-agent tool choice is model-driven after the tool set is bound. Compact regi
 - `technical_analysis` appears only when `TUSHARE_TOKEN` is set.
 - `financial_calculator` is always available for deterministic CNY/万元/亿元 conversion, numeric comparison, and percentage-change arithmetic; it does not fetch data or make valuation judgments.
 - `x_search` appears only when `X_BEARER_TOKEN` is set.
+- The four read-only Notion workspace tools are registered when trusted
+  `ToolRuntimeContext.notionWorkspace` is present. The Feishu gateway supplies
+  that reader only for the bound, enabled and initialized private chat.
+  `src/tools/notion-workspace.ts` defines the model-facing descriptions and
+  schemas. The registered tools use the backend's MCP client for Notion reads.
+  [Notion tool contract](notion-archive.md#read-only-feishu-workspace-tools)
+- `ToolRuntimeContext.notionArchive` exposes research selection, explicit save,
+  sync, history and watch tools to the bound Feishu private chat. Writes need
+  authorization from that message and the currently active binding.
+  [Research archive contract](notion-archive.md#feishu-research-archive)
 - `ask_user_question` is CLI-only. `Agent.create()` removes it for non-CLI channels.
 - `bash` is registered only on non-Windows platforms and is CLI-only.
   `Agent.create()` removes it for non-CLI channels even when explicitly

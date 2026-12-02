@@ -11,6 +11,8 @@ export type QueuePriority = 'next' | 'later';
 export interface QueuedMessage {
   /** The text content of the message. */
   text: string;
+  /** Stable ID from the originating channel when available. */
+  id?: string;
   /** Priority: 'next' (user input) is drained before 'later' (system/heartbeat). */
   priority: QueuePriority;
   /** Timestamp (Date.now()) when the message was enqueued. */
