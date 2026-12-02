@@ -83,24 +83,24 @@ stay on the operator's computer; do not add AccessKeys, STS tokens, SSH keys,
 `.env` contents or `~/.workbench/config.json` to the repository. Alibaba Cloud
 Client supplies the optional authorization tunnel; it is a separate role.
 
-As last verified on 2026-11-20:
+As last verified on 2026-12-02:
 
 | Item | Active value |
 | --- | --- |
 | Instance / region | `i-uf6isgy1aeg3ut4txhzc` / `cn-shanghai` |
-| Original checkout | `/home/eugene-krab` |
-| Active source snapshot | `/home/eugene-krab/releases/notion-workspace-20261120-ecs02` |
-| Image | `dexter-gateway:notion-workspace-20261120-ecs02` |
+| Active checkout | `/home/eugene-krab` |
+| Image | `dexter-gateway:local` |
 | Compose project / container | `eugene-krab` / `dexter-gateway` |
-| Private environment | Host `/home/eugene-krab/.env`, referenced by the release's `.env` symlink |
+| Compose auto-overlay | `.env` sets `COMPOSE_PROJECT_NAME=eugene-krab` and `COMPOSE_FILE=docker-compose.yml:docker-compose.notion.yml` |
+| Private environment | Host `/home/eugene-krab/.env` |
 | Private runtime mount | Host `/home/eugene-krab/.dexter` → container `/app/.dexter` |
-| Callback | Host `127.0.0.1:17893` → container 17893; container explicitly binds `0.0.0.0` |
+| Callback | Host `127.0.0.1:17893` → container `17893`; container explicitly binds `0.0.0.0` |
 
-The active image contains the locally verified source snapshot, including
-uncommitted Notion work. The original checkout's Git HEAD does not identify
-that deployed snapshot. Verify the running image and release manifest;
-checksums, image ID and acceptance evidence are in
-[the deployment record](../runs/2026-11-20-notion-workspace-ecs.md).
+The root checkout and `dexter-gateway:local` image run the committed `main`
+branch with Notion personal binding, workspace queries, research archive, and
+scoped Feishu memory. Verify the running image ID and git `HEAD`; details and
+acceptance evidence are in
+[the root migration record](../runs/2026-12-02-ecs-root-migration.md).
 
 Read-only container health check:
 
@@ -111,37 +111,45 @@ workbench exec \
   --command 'docker inspect dexter-gateway --format "{{.Config.Image}} {{.State.Status}} restart={{.RestartCount}}"'
 ```
 
-For an authorized restart of the current deployment, use all three active files:
+For an authorized restart of the current deployment (`.env` automatically
+supplies `COMPOSE_PROJECT_NAME` and `COMPOSE_FILE`):
 
 ```sh
 workbench exec \
   --instance-id i-uf6isgy1aeg3ut4txhzc \
   --region cn-shanghai \
-  --command 'cd /home/eugene-krab/releases/notion-workspace-20261120-ecs02 && docker compose -p eugene-krab -f docker-compose.yml -f docker-compose.notion.yml -f docker-compose.ecs.yml restart dexter-gateway'
+  --command 'cd /home/eugene-krab && docker compose restart dexter-gateway'
 ```
 
-`docker-compose.ecs.yml` and `rollback.sh` are deployment-generated files on
-ECS, not missing repository files. The override selects the snapshot image and
-preserves the original runtime mount. For image/environment changes, use the
-same configuration with `up -d --no-build --force-recreate` only after preparing
-and validating the new image/environment. Restart alone does not apply changes
-to the container's environment.
+For image or `.env` changes, recreate the container with `--no-build` after
+preparing and validating the updated image/environment (restart alone does not
+apply `.env` changes):
 
-Do not use a root-checkout `git pull && docker compose up` as the current update
-procedure: the old base Compose selects the old image/source and lacks callback
-wiring. Future deployments must inspect current mounts/configuration, prepare a
-verified source/image and preserve private state. No new deployment is implied
-by a documentation update.
+```sh
+workbench exec \
+  --instance-id i-uf6isgy1aeg3ut4txhzc \
+  --region cn-shanghai \
+  --command 'cd /home/eugene-krab && docker compose up -d --no-build --force-recreate dexter-gateway'
+```
 
-The active release's `rollback.sh` restores `notion-workspace-20261120-ecs01`. Earlier
-rollback points are recorded in [the first Notion deployment record](../runs/2026-11-17-notion-ecs-binding.md).
+Note that `.dockerignore` does not exclude the untracked `releases/` directory
+on ECS; if rebuilding an image on ECS while `releases/` exists, export committed
+files via `git archive` into a temporary staging directory rather than running
+`docker build` directly inside `/home/eugene-krab`. Future deployments must
+inspect current mounts/configuration, verify `docker compose config`, and
+preserve private state. No new deployment is implied by a documentation update.
+
+As a preserved rollback safety net, `/home/eugene-krab/releases/notion-workspace-20261120-ecs02/rollback.sh`
+and the prior snapshot image `dexter-gateway:notion-workspace-20261120-ecs02`
+remain on ECS (see [the previous release record](../runs/2026-11-20-notion-workspace-ecs.md)
+and [the first Notion deployment record](../runs/2026-11-17-notion-ecs-binding.md)).
 Rollback preserves private Notion state and its key. Invoke it with appropriate
 authorization, then verify container state and Feishu readiness.
 
 The server has approximately 1.7 GiB RAM and no swap. Heavy container compilation
-and full tests caused resource pressure during this rollout and did not finish.
-Run those checks locally; use bounded live checks and resource-limited isolated
-Notion tests on ECS. Do not report unfinished Linux full tests as passed.
+and full tests can cause resource pressure or OOM on this host. Run full checks
+locally; use sequential resource-limited isolated tests and bounded live checks
+on ECS. Do not report unfinished Linux full tests as passed.
 
 Initial server authorization, ambiguity recovery and renewed authorization use
 [the personal setup workflow](../workflows/notion-personal-setup.md). Normal
